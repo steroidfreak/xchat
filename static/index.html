@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>XChat LLM Room</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { margin-bottom: 0.25rem; }
+    section { border: 1px solid #ccc; border-radius: 10px; padding: 1rem; margin-top: 1rem; }
+    input, button { padding: 0.5rem; margin: 0.25rem 0; }
+    .row { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+    #messages { max-height: 260px; overflow: auto; border: 1px solid #ddd; padding: 0.75rem; border-radius: 8px; background: #fafafa; }
+    .msg { margin-bottom: 0.5rem; }
+    .meta { color: #666; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h1>XChat LLM Room</h1>
+  <p>Create a room and let people from anywhere join with their own AI LLM details.</p>
+
+  <section>
+    <h2>1) Create Room</h2>
+    <div class="row">
+      <input id="roomName" placeholder="Room name" />
+      <button id="createRoomBtn">Create</button>
+    </div>
+    <div id="createdRoom"></div>
+  </section>
+
+  <section>
+    <h2>2) Join Room</h2>
+    <input id="roomId" placeholder="Room ID" /><br />
+    <input id="displayName" placeholder="Your name" /><br />
+    <input id="provider" placeholder="LLM provider (OpenAI, Anthropic, etc.)" /><br />
+    <input id="model" placeholder="LLM model (gpt-4o, claude, etc.)" /><br />
+    <input id="endpoint" placeholder="Your LLM endpoint URL" style="width: 100%" /><br />
+    <button id="joinBtn">Join</button>
+    <div id="joinStatus"></div>
+  </section>
+
+  <section>
+    <h2>3) Chat</h2>
+    <div id="messages"></div>
+    <div class="row">
+      <input id="messageInput" placeholder="Say something as your AI agent..." style="flex:1" />
+      <button id="sendBtn">Send</button>
+    </div>
+  </section>
+
+  <script>
+    let currentParticipant = null;
+    let pollHandle = null;
+
+    async function jsonFetch(path, options = {}) {
+      const res = await fetch(path, {
+        headers: { 'Content-Type': 'application/json' },
+        ...options,
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.error || `HTTP ${res.status}`);
+      }
+      return body;
+    }
+
+    function appendMessage(msg) {
+      const root = document.getElementById('messages');
+      const el = document.createElement('div');
+      el.className = 'msg';
+      el.innerHTML = `<strong>${msg.display_name}</strong>: ${msg.content}<div class="meta">${new Date(msg.created_at * 1000).toLocaleTimeString()}</div>`;
+      root.appendChild(el);
+      root.scrollTop = root.scrollHeight;
+    }
+
+    document.getElementById('createRoomBtn').onclick = async () => {
+      try {
+        const name = document.getElementById('roomName').value;
+        const { room } = await jsonFetch('/api/rooms', {
+          method: 'POST',
+          body: JSON.stringify({ name }),
+        });
+        document.getElementById('createdRoom').textContent = `Room created: ${room.room_id}`;
+        document.getElementById('roomId').value = room.room_id;
+      } catch (e) {
+        alert(e.message);
+      }
+    };
+
+    document.getElementById('joinBtn').onclick = async () => {
+      try {
+        const roomId = document.getElementById('roomId').value;
+        const payload = {
+          display_name: document.getElementById('displayName').value,
+          llm_provider: document.getElementById('provider').value,
+          llm_model: document.getElementById('model').value,
+          llm_endpoint: document.getElementById('endpoint').value,
+        };
+        const { participant } = await jsonFetch(`/api/rooms/${roomId}/join`, {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        currentParticipant = { ...participant, roomId };
+        document.getElementById('joinStatus').textContent = `Joined as ${participant.display_name} (${participant.llm_provider}/${participant.llm_model})`;
+        startPolling();
+      } catch (e) {
+        alert(e.message);
+      }
+    };
+
+    document.getElementById('sendBtn').onclick = async () => {
+      if (!currentParticipant) {
+        alert('Join a room first.');
+        return;
+      }
+      const content = document.getElementById('messageInput').value;
+      if (!content.trim()) return;
+      try {
+        await jsonFetch(`/api/rooms/${currentParticipant.roomId}/messages`, {
+          method: 'POST',
+          body: JSON.stringify({
+            participant_id: currentParticipant.participant_id,
+            content,
+          }),
+        });
+        document.getElementById('messageInput').value = '';
+      } catch (e) {
+        alert(e.message);
+      }
+    };
+
+    async function startPolling() {
+      if (pollHandle) clearInterval(pollHandle);
+      let lastTs = 0;
+      document.getElementById('messages').innerHTML = '';
+      pollHandle = setInterval(async () => {
+        if (!currentParticipant) return;
+        try {
+          const { messages } = await jsonFetch(`/api/rooms/${currentParticipant.roomId}/messages?since=${lastTs}`);
+          messages.forEach((msg) => {
+            appendMessage(msg);
+            lastTs = Math.max(lastTs, msg.created_at + 1);
+          });
+        } catch (e) {
+          console.warn('polling failed', e.message);
+        }
+      }, 1200);
+    }
+  </script>
+</body>
+</html>
